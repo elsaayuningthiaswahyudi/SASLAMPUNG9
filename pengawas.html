@@ -211,9 +211,15 @@
               <li><em>Yang memiliki akses (Who has access):</em> <strong>Siapa saja (Anyone)</strong></li>
             </ul>
           </li>
-          <li><strong>Izinkan &amp; Salin URL:</strong> Klik <strong>Terapkan</strong>, selesaikan izin Google (<em>Tinjau izin → Lanjutan → Buka ... → Izinkan</em>), lalu salin URL Web App yang berakhiran <code>/exec</code>.</li>
-          <li><strong>Pasang ke Aplikasi:</strong> Tempel URL <code>/exec</code> pada kolom <strong>URL Web App Google Spreadsheet</strong> di Panel Pengawas lalu klik <strong>Simpan Pengaturan</strong> &amp; <strong>Tes Koneksi</strong>.</li>
-          <li><strong>Bagikan ke Siswa (Banyak HP/Laptop):</strong> Klik tombol <strong>🔗 Salin Link Ujian Siswa</strong> di Panel Pengawas untuk dibagikan ke siswa, <em>atau</em> tempel URL <code>/exec</code> pada bagian <code>spreadsheetWebhookUrl</code> di file <code>js/questions.js</code> (panduan lengkap tersedia di file <code>TUTORIAL_SPREADSHEET.md</code>).</li>
+          <li><strong>Izinkan &amp; Salin URL <code>/exec</code>:</strong> Klik <strong>Terapkan</strong>, selesaikan izin Google (<em>Tinjau izin → Lanjutan → Buka ... → Izinkan</em>), lalu salin URL Web App yang berakhiran <code>/exec</code> (jangan gunakan <code>/dev</code>).</li>
+          <li><strong>Pasang ke Panel Pengawas:</strong> Tempel URL <code>/exec</code> pada kolom <strong>URL Web App Google Spreadsheet</strong> di Panel Pengawas lalu klik <strong>💾 Simpan Pengaturan</strong> &amp; <strong>🔗 Tes Koneksi Spreadsheet</strong>.</li>
+          <li><strong>Hubungkan Semua Perangkat Siswa (Wajib untuk GitHub Pages):</strong>
+            <ul style="padding-left: 18px; margin-top: 4px;">
+              <li><em>Cara Cepat:</em> Klik tombol <strong>🔗 Salin Link Ujian Siswa</strong> di Panel Pengawas lalu bagikan link tersebut ke siswa.</li>
+              <li><em>Cara Permanen:</em> Tempel URL <code>/exec</code> ke baris <code>spreadsheetWebhookUrl</code> di file <code>js/questions.js</code> lalu <code>git push</code> ke GitHub.</li>
+            </ul>
+            Panduan lengkap tersedia di file <code>TUTORIAL_SPREADSHEET.md</code>.
+          </li>
         </ol>
       </div>
     </div>

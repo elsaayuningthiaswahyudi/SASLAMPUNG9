@@ -8,7 +8,7 @@
  * 3. Klik Terapkan (Deploy) -> Deployment baru -> Jenis: Aplikasi web
  *    - Jalankan sebagai: Saya (Me)
  *    - Yang memiliki akses: Siapa saja (Anyone)
- * 4. Salin URL Web App yang muncul, lalu tempel di Panel Pengawas aplikasi.
+ * 4. Salin URL Web App (/exec) yang muncul, lalu tempel di Panel Pengawas aplikasi.
  */
 
 const SHEET_REKAP = "Rekap_Nilai";
@@ -115,19 +115,112 @@ function getOrCreateSheets() {
     detail.setFrozenRows(1);
   }
 
-  return { rekap, detail };
+  return { ss, rekap, detail };
 }
 
-function findRowById(sheet, idValue) {
+function buildIdRowMap(sheet) {
+  const map = {};
   const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return -1;
+  if (lastRow < 2) return map;
   const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
   for (let i = 0; i < ids.length; i++) {
-    if (String(ids[i][0]) === String(idValue)) {
-      return i + 2;
-    }
+    const id = String(ids[i][0] || "").trim();
+    if (id) map[id] = i + 2;
   }
-  return -1;
+  return map;
+}
+
+function upsertSubmission(sheets, data, rekapMap, detailMap) {
+  const { rekap, detail } = sheets;
+  const id = String(data.id || "sub_" + Date.now() + "_" + Math.floor(Math.random() * 10000));
+  const submittedAt = data.submittedAt || new Date().toISOString();
+  const vCount = Number(data.exitViolationCount || 0);
+  const statusLabel = data.autoSubmitted
+    ? vCount >= 3
+      ? "Auto-Submit (3x Pelanggaran)"
+      : "Auto-Submit (Waktu Habis)"
+    : "Normal";
+
+  const violations = Array.isArray(data.violations) ? data.violations : [];
+  const violationText =
+    violations.length === 0
+      ? "Bersih (0 pelanggaran)"
+      : violations
+          .map((v) => `[${v.timestamp || ""}] ${v.type === "exit" ? "Pelanggaran #" + v.strike : "Kamera"}: ${v.reason || ""}`)
+          .join(" | ");
+
+  const answersObj = data.answers && typeof data.answers === "object" ? data.answers : {};
+  let jsonPayload = JSON.stringify({ answers: answersObj, violations: violations });
+  if (jsonPayload.length > 48000) {
+    jsonPayload = JSON.stringify({ answers: answersObj, violations: violations.slice(0, 20) });
+  }
+
+  const rekapRow = [
+    id,
+    submittedAt,
+    data.studentName || "",
+    data.studentClass || "",
+    data.accessCode || "",
+    Number(data.score || 0),
+    Number(data.correctCount || 0),
+    Number(data.answeredCount || 0),
+    Number(data.durationUsedSeconds || 0),
+    vCount,
+    statusLabel,
+    data.submitReason || "",
+    violationText,
+    jsonPayload
+  ];
+
+  const existingRekapRow = rekapMap[id] || -1;
+  if (existingRekapRow > 0) {
+    rekap.getRange(existingRekapRow, 1, 1, rekapRow.length).setValues([rekapRow]);
+  } else {
+    rekap.appendRow(rekapRow);
+    rekapMap[id] = rekap.getLastRow();
+  }
+
+  const detailRow = [
+    id,
+    submittedAt,
+    data.studentName || "",
+    data.studentClass || "",
+    Number(data.score || 0)
+  ];
+  for (let i = 1; i <= TOTAL_SOAL; i++) {
+    detailRow.push(answersObj[String(i)] || answersObj[i] || "-");
+  }
+
+  const existingDetailRow = detailMap[id] || -1;
+  if (existingDetailRow > 0) {
+    detail.getRange(existingDetailRow, 1, 1, detailRow.length).setValues([detailRow]);
+  } else {
+    detail.appendRow(detailRow);
+    detailMap[id] = detail.getLastRow();
+  }
+
+  if (Array.isArray(data.cameraSnapshots) && data.cameraSnapshots.length > 0) {
+    saveCameraToCache(id, data.cameraSnapshots);
+    try {
+      const folder = getCameraFolder();
+      const fileName = id + ".json";
+      const content = JSON.stringify({
+        id: id,
+        studentName: data.studentName || "",
+        studentClass: data.studentClass || "",
+        submittedAt: submittedAt,
+        snapshots: data.cameraSnapshots
+      });
+      const existingFiles = folder.getFilesByName(fileName);
+      if (existingFiles.hasNext()) {
+        existingFiles.next().setContent(content);
+      } else {
+        folder.createFile(fileName, content, MimeType.PLAIN_TEXT);
+      }
+    } catch (_) {}
+  }
+
+  return id;
 }
 
 function jsonResponse(obj) {
@@ -136,106 +229,50 @@ function jsonResponse(obj) {
 
 function doPost(e) {
   const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
+  lock.waitLock(20000);
   try {
-    const raw = e && e.postData && e.postData.contents ? e.postData.contents : "{}";
+    let raw = "{}";
+    if (e && e.postData && e.postData.contents) {
+      raw = e.postData.contents;
+    } else if (e && e.parameter && e.parameter.payload) {
+      raw = e.parameter.payload;
+    }
     const data = JSON.parse(raw);
 
     if (data.action === "ping") {
-      return jsonResponse({ ok: true, message: "Koneksi Google Spreadsheet berhasil!" });
+      const ss = SpreadsheetApp.getActiveSpreadsheet();
+      return jsonResponse({
+        ok: true,
+        message: "Koneksi Google Spreadsheet SAS Bahasa Lampung Kelas 9 berhasil!",
+        spreadsheetName: ss.getName(),
+        spreadsheetUrl: ss.getUrl()
+      });
     }
 
-    const { rekap, detail } = getOrCreateSheets();
-    const id = String(data.id || "sub_" + Date.now());
-    const submittedAt = data.submittedAt || new Date().toISOString();
-    const vCount = Number(data.exitViolationCount || 0);
-    const statusLabel = data.autoSubmitted
-      ? vCount >= 3
-        ? "Auto-Submit (3x Pelanggaran)"
-        : "Auto-Submit (Waktu Habis)"
-      : "Normal";
+    const sheets = getOrCreateSheets();
+    const rekapMap = buildIdRowMap(sheets.rekap);
+    const detailMap = buildIdRowMap(sheets.detail);
 
-    const violations = Array.isArray(data.violations) ? data.violations : [];
-    const violationText =
-      violations.length === 0
-        ? "Bersih (0 pelanggaran)"
-        : violations
-            .map((v) => `[${v.timestamp || ""}] ${v.type === "exit" ? "Pelanggaran #" + v.strike : "Kamera"}: ${v.reason || ""}`)
-            .join(" | ");
-
-    const answersObj = data.answers && typeof data.answers === "object" ? data.answers : {};
-    const rekapRow = [
-      id,
-      submittedAt,
-      data.studentName || "",
-      data.studentClass || "",
-      data.accessCode || "",
-      Number(data.score || 0),
-      Number(data.correctCount || 0),
-      Number(data.answeredCount || 0),
-      Number(data.durationUsedSeconds || 0),
-      vCount,
-      statusLabel,
-      data.submitReason || "",
-      violationText,
-      JSON.stringify({ answers: answersObj, violations: violations })
-    ];
-
-    const existingRekapRow = findRowById(rekap, id);
-    if (existingRekapRow > 0) {
-      rekap.getRange(existingRekapRow, 1, 1, rekapRow.length).setValues([rekapRow]);
-    } else {
-      rekap.appendRow(rekapRow);
-    }
-
-    const detailRow = [
-      id,
-      submittedAt,
-      data.studentName || "",
-      data.studentClass || "",
-      Number(data.score || 0)
-    ];
-    for (let i = 1; i <= TOTAL_SOAL; i++) {
-      detailRow.push(answersObj[String(i)] || answersObj[i] || "-");
-    }
-
-    const existingDetailRow = findRowById(detail, id);
-    if (existingDetailRow > 0) {
-      detail.getRange(existingDetailRow, 1, 1, detailRow.length).setValues([detailRow]);
-    } else {
-      detail.appendRow(detailRow);
-    }
-
-    let cameraSaved = false;
-    if (Array.isArray(data.cameraSnapshots) && data.cameraSnapshots.length > 0) {
-      if (saveCameraToCache(id, data.cameraSnapshots)) {
-        cameraSaved = true;
+    if (Array.isArray(data.submissions)) {
+      const savedIds = [];
+      for (let i = 0; i < data.submissions.length; i++) {
+        savedIds.push(upsertSubmission(sheets, data.submissions[i], rekapMap, detailMap));
       }
-      try {
-        const folder = getCameraFolder();
-        const fileName = id + ".json";
-        const content = JSON.stringify({
-          id: id,
-          studentName: data.studentName || "",
-          studentClass: data.studentClass || "",
-          submittedAt: submittedAt,
-          snapshots: data.cameraSnapshots
-        });
-        const existingFiles = folder.getFilesByName(fileName);
-        if (existingFiles.hasNext()) {
-          existingFiles.next().setContent(content);
-        } else {
-          folder.createFile(fileName, content, MimeType.PLAIN_TEXT);
-        }
-        cameraSaved = true;
-      } catch (_) {}
+      SpreadsheetApp.flush();
+      return jsonResponse({
+        ok: true,
+        synced: savedIds.length,
+        ids: savedIds,
+        spreadsheetUrl: sheets.ss.getUrl()
+      });
     }
 
+    const savedId = upsertSubmission(sheets, data, rekapMap, detailMap);
+    SpreadsheetApp.flush();
     return jsonResponse({
       ok: true,
-      id: id,
-      cameraSaved: cameraSaved,
-      spreadsheetUrl: SpreadsheetApp.getActiveSpreadsheet().getUrl()
+      id: savedId,
+      spreadsheetUrl: sheets.ss.getUrl()
     });
   } catch (err) {
     return jsonResponse({ ok: false, error: String(err) });
@@ -247,7 +284,9 @@ function doPost(e) {
 function doGet(e) {
   try {
     const action = e && e.parameter && e.parameter.action ? e.parameter.action : "list";
-    const ssUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
+    const sheets = getOrCreateSheets();
+    const ssUrl = sheets.ss.getUrl();
+
     if (action === "ping") {
       let hasDriveAccess = false;
       try {
@@ -259,7 +298,8 @@ function doGet(e) {
         hasDriveAccess: hasDriveAccess,
         message: hasDriveAccess
           ? "Koneksi Google Spreadsheet & Penyimpanan Foto Permanen (Drive) aktif!"
-          : "Koneksi Spreadsheet aktif! Foto sementara aktif (6 jam). Untuk permanen di Drive, jalankan fungsi aktifkanIzinGoogleDrive 1x di Apps Script.",
+          : "Koneksi Google Spreadsheet SAS Bahasa Lampung Kelas 9 aktif!",
+        spreadsheetName: sheets.ss.getName(),
         spreadsheetUrl: ssUrl
       });
     }
@@ -278,42 +318,38 @@ function doGet(e) {
           if (Array.isArray(parsed.snapshots)) snaps = parsed.snapshots;
         }
       } catch (_) {}
-
       if (snaps.length === 0) {
         snaps = loadCameraFromCache(targetId);
       }
-
-      return jsonResponse({
-        ok: true,
-        id: targetId,
-        snapshots: snaps
-      });
+      return jsonResponse({ ok: true, id: targetId, snapshots: snaps });
     }
 
-    const { rekap, detail } = getOrCreateSheets();
-    const lastRow = rekap.getLastRow();
+    const detailAnswersById = {};
+    const detailLastRow = sheets.detail.getLastRow();
+    if (detailLastRow >= 2) {
+      const detailValues = sheets.detail.getRange(2, 1, detailLastRow - 1, 5 + TOTAL_SOAL).getValues();
+      for (let i = 0; i < detailValues.length; i++) {
+        const row = detailValues[i];
+        const rowId = String(row[0] || "").trim();
+        if (!rowId) continue;
+        const ans = {};
+        for (let q = 1; q <= TOTAL_SOAL; q++) {
+          const val = String(row[4 + q] || "").trim();
+          if (val && val !== "-") {
+            ans[String(q)] = val;
+          }
+        }
+        detailAnswersById[rowId] = ans;
+      }
+    }
+
+    const lastRow = sheets.rekap.getLastRow();
     if (lastRow < 2) {
       return jsonResponse({ ok: true, submissions: [], spreadsheetUrl: ssUrl });
     }
 
-    const detailMap = {};
-    const detailLast = detail.getLastRow();
-    if (detailLast >= 2) {
-      const detailValues = detail.getRange(2, 1, detailLast - 1, 5 + TOTAL_SOAL).getValues();
-      detailValues.forEach((dr) => {
-        const sid = String(dr[0] || "");
-        if (!sid) return;
-        const ans = {};
-        for (let q = 1; q <= TOTAL_SOAL; q++) {
-          const val = String(dr[4 + q] || "").trim();
-          if (val && val !== "-") ans[String(q)] = val;
-        }
-        detailMap[sid] = ans;
-      });
-    }
-
-    const numCols = Math.max(rekap.getLastColumn(), 14);
-    const values = rekap.getRange(2, 1, lastRow - 1, numCols).getValues();
+    const numCols = Math.max(sheets.rekap.getLastColumn(), 14);
+    const values = sheets.rekap.getRange(2, 1, lastRow - 1, numCols).getValues();
     const submissions = values
       .filter((r) => r[0])
       .map((r) => {
@@ -325,7 +361,7 @@ function doGet(e) {
         const answersObj =
           extra.answers && Object.keys(extra.answers).length > 0
             ? extra.answers
-            : detailMap[sid] || {};
+            : detailAnswersById[sid] || {};
         const vCount = Number(r[9] || 0);
         const statusStr = String(r[10] || "");
         return {

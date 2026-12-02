@@ -3,6 +3,7 @@
   const STORAGE_SUBMISSIONS_KEY = "sas_lampung9_submissions";
   const STORAGE_CONFIG_KEY = "sas_lampung9_config";
   const STORAGE_SESSION_KEY = "sas_lampung9_active_session";
+  const STORAGE_PENDING_SHEET_KEY = "sas_lampung9_pending_sheet_sync";
 
   const state = {
     studentName: "",
@@ -95,6 +96,7 @@
   const resStudentInfo = document.getElementById("resStudentInfo");
   const resCorrectCount = document.getElementById("resCorrectCount");
   const resViolationCount = document.getElementById("resViolationCount");
+  const resSyncStatus = document.getElementById("resSyncStatus");
   const btnBackLogin = document.getElementById("btnBackLogin");
 
   const proctor = new window.ExamProctor({
@@ -151,10 +153,87 @@
     }
   });
 
+  function mergeConfigSafely(target, incoming) {
+    if (!incoming || typeof incoming !== "object") return;
+    if (incoming.accessCode) target.accessCode = incoming.accessCode;
+    if (incoming.durationMinutes) target.durationMinutes = incoming.durationMinutes;
+    if (typeof incoming.showScoreToStudent === "boolean") {
+      target.showScoreToStudent = incoming.showScoreToStudent;
+    }
+    if (incoming.spreadsheetUrl && String(incoming.spreadsheetUrl).trim()) {
+      target.spreadsheetUrl = String(incoming.spreadsheetUrl).trim();
+    }
+  }
+
+  function getActiveSpreadsheetUrl() {
+    return (state.config.spreadsheetUrl || window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim();
+  }
+
+  function queuePendingSheetSync(payload) {
+    try {
+      const queue = JSON.parse(localStorage.getItem(STORAGE_PENDING_SHEET_KEY) || "[]");
+      const list = Array.isArray(queue) ? queue.filter((p) => p && p.id !== payload.id) : [];
+      list.push(payload);
+      localStorage.setItem(STORAGE_PENDING_SHEET_KEY, JSON.stringify(list.slice(-100)));
+    } catch (_) {}
+  }
+
+  async function postPayloadToSpreadsheet(sheetUrl, payload) {
+    try {
+      const res = await fetch(sheetUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        try {
+          const data = await res.json();
+          if (data && data.ok) return { ok: true, verified: true };
+          return { ok: false, error: data?.error || "Respon Spreadsheet tidak valid" };
+        } catch (_) {
+          return { ok: true, verified: true };
+        }
+      }
+      return { ok: false, error: `HTTP ${res.status}` };
+    } catch (_) {
+      try {
+        await fetch(sheetUrl, {
+          method: "POST",
+          mode: "no-cors",
+          body: JSON.stringify(payload)
+        });
+        return { ok: true, verified: false };
+      } catch (__) {
+        return { ok: false, error: "Gagal menjangkau Google Spreadsheet" };
+      }
+    }
+  }
+
+  async function flushPendingSheetSync() {
+    const sheetUrl = getActiveSpreadsheetUrl();
+    if (!sheetUrl) return;
+    let queue = [];
+    try {
+      queue = JSON.parse(localStorage.getItem(STORAGE_PENDING_SHEET_KEY) || "[]");
+      if (!Array.isArray(queue) || queue.length === 0) return;
+    } catch (_) {
+      return;
+    }
+    const remaining = [];
+    for (const item of queue) {
+      const result = await postPayloadToSpreadsheet(sheetUrl, item);
+      if (!result.ok) remaining.push(item);
+    }
+    try {
+      if (remaining.length === 0) localStorage.removeItem(STORAGE_PENDING_SHEET_KEY);
+      else localStorage.setItem(STORAGE_PENDING_SHEET_KEY, JSON.stringify(remaining));
+    } catch (_) {}
+  }
+
   async function loadConfig() {
     try {
       const localCfg = JSON.parse(localStorage.getItem(STORAGE_CONFIG_KEY) || "null");
-      if (localCfg) Object.assign(state.config, localCfg);
+      mergeConfigSafely(state.config, localCfg);
     } catch (_) {}
 
     if (location.protocol.startsWith("http")) {
@@ -162,7 +241,7 @@
         const res = await fetch("/api/config", { cache: "no-store" });
         if (res.ok) {
           const serverCfg = await res.json();
-          Object.assign(state.config, serverCfg);
+          mergeConfigSafely(state.config, serverCfg);
           localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(state.config));
         }
       } catch (_) {}
@@ -173,7 +252,7 @@
       const sheetParam = (params.get("sheet") || "").trim();
       const codeParam = (params.get("code") || "").trim().toUpperCase();
       let changed = false;
-      if (sheetParam && sheetParam.startsWith("http")) {
+      if (sheetParam && /^https?:\/\//i.test(sheetParam)) {
         state.config.spreadsheetUrl = sheetParam;
         changed = true;
       }
@@ -185,6 +264,8 @@
         localStorage.setItem(STORAGE_CONFIG_KEY, JSON.stringify(state.config));
       }
     } catch (_) {}
+
+    flushPendingSheetSync();
   }
 
   function showLoginError(msg) {
@@ -390,7 +471,6 @@
       btnFlagQuestion.classList.add("btn-outline");
     }
 
-    // Passage box for Teks 1 (Q1-7) & Teks 2 (Q8-15)
     if (q.passageId && window.EXAM_PASSAGES && window.EXAM_PASSAGES[q.passageId]) {
       const p = window.EXAM_PASSAGES[q.passageId];
       passageContainer.innerHTML = "";
@@ -406,7 +486,6 @@
       passageContainer.innerHTML = "";
     }
 
-    // Question illustration matched by number
     if (q.image) {
       questionImage.src = q.image;
       questionImage.alt = `Ilustrasi Soal Nomor ${q.id}`;
@@ -611,49 +690,6 @@
     existingList = [submissionRecord, ...existingList.filter((s) => s.id !== submissionRecord.id)].slice(0, 200);
     saveSubmissionsSafely(existingList);
 
-    if (location.protocol.startsWith("http")) {
-      try {
-        await fetch("/api/submissions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(submissionRecord)
-        });
-      } catch (_) {}
-    }
-
-    const sheetUrl = (state.config.spreadsheetUrl || window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim();
-    if (sheetUrl) {
-      const prioritySnaps = proctor.snapshots.filter((s) => s.tag !== "periodic");
-      const periodicSnaps = proctor.snapshots.filter((s) => s.tag === "periodic");
-      const selectedSnaps = [...prioritySnaps, ...periodicSnaps].slice(0, 8);
-      const sheetPayload = Object.assign({}, submissionRecord, {
-        cameraSnapshots: selectedSnaps
-      });
-      delete sheetPayload.snapshots;
-      let sentSheet = false;
-      try {
-        const res = await fetch(sheetUrl, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify(sheetPayload)
-        });
-        if (res.ok) sentSheet = true;
-      } catch (_) {
-        try {
-          await fetch(sheetUrl, {
-            method: "POST",
-            mode: "no-cors",
-            body: JSON.stringify(sheetPayload)
-          });
-          sentSheet = true;
-        } catch (__) {}
-      }
-      if (sentSheet) {
-        submissionRecord.syncedToSheet = true;
-        saveSubmissionsSafely(existingList);
-      }
-    }
-
     proctor.stopCamera();
 
     examScreen.classList.add("hidden");
@@ -683,6 +719,66 @@
         ? `${submissionRecord.answeredCount} / 50 Dijawab`
         : `${correctCount} / 50`;
     resViolationCount.textContent = `${exitViolations.length} / 3`;
+
+    const sheetUrl = getActiveSpreadsheetUrl();
+    if (resSyncStatus) {
+      resSyncStatus.className = "alert-box alert-info";
+      resSyncStatus.innerHTML = sheetUrl
+        ? `<span>⏳</span><span>Menyimpan jawaban otomatis ke Google Spreadsheet &amp; Portal Pengawas...</span>`
+        : `<span>💾</span><span>Menyimpan jawaban ke Portal Pengawas...</span>`;
+      resSyncStatus.classList.remove("hidden");
+    }
+
+    let serverSaved = false;
+    if (location.protocol.startsWith("http")) {
+      try {
+        const srvRes = await fetch("/api/submissions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(submissionRecord)
+        });
+        serverSaved = srvRes.ok;
+      } catch (_) {}
+    }
+
+    if (sheetUrl) {
+      const prioritySnaps = proctor.snapshots.filter((s) => s.tag !== "periodic");
+      const periodicSnaps = proctor.snapshots.filter((s) => s.tag === "periodic");
+      const selectedSnaps = [...prioritySnaps, ...periodicSnaps].slice(0, 8);
+      const sheetPayload = Object.assign({}, submissionRecord, {
+        cameraSnapshots: selectedSnaps
+      });
+      delete sheetPayload.snapshots;
+
+      const sheetResult = await postPayloadToSpreadsheet(sheetUrl, sheetPayload);
+      if (sheetResult.ok) {
+        submissionRecord.syncedToSheet = true;
+        saveSubmissionsSafely(existingList);
+        flushPendingSheetSync();
+      } else {
+        const queuePayload = Object.assign({}, submissionRecord);
+        delete queuePayload.snapshots;
+        queuePendingSheetSync(queuePayload);
+      }
+
+      if (resSyncStatus) {
+        if (sheetResult.ok && sheetResult.verified) {
+          resSyncStatus.className = "alert-box alert-success";
+          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Jawaban otomatis tersimpan ke Google Spreadsheet!</strong> Data sudah masuk ke Portal Pengawas.</span>`;
+        } else if (sheetResult.ok) {
+          resSyncStatus.className = "alert-box alert-success";
+          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban berhasil dikirim ke Google Spreadsheet &amp; Portal Pengawas.</span>`;
+        } else {
+          resSyncStatus.className = "alert-box alert-warning";
+          resSyncStatus.innerHTML = `<span>⚠️</span><span>Koneksi Spreadsheet sedang terganggu; jawaban aman tersimpan ${serverSaved ? "di server pengawas" : "di perangkat ini"} dan akan otomatis dikirim ulang.</span>`;
+        }
+      }
+    } else if (resSyncStatus) {
+      resSyncStatus.className = serverSaved ? "alert-box alert-success" : "alert-box alert-info";
+      resSyncStatus.innerHTML = serverSaved
+        ? `<span>✅</span><span>Jawaban tersimpan otomatis ke server Portal Pengawas. (Hubungkan Google Spreadsheet di Panel Pengawas untuk sinkronisasi online antar perangkat).</span>`
+        : `<span>💾</span><span>Jawaban tersimpan lokal di perangkat ini. Hubungkan Google Spreadsheet agar semua perangkat masuk ke Portal Pengawas terpusat.</span>`;
+    }
   }
 
   btnBackLogin.addEventListener("click", () => {
@@ -699,6 +795,10 @@
     cameraMsg.innerHTML =
       "<span>⚠️</span><span>Izinkan akses kamera terlebih dahulu agar wajah Anda terpantau selama ujian.</span>";
   });
+
+  window.setInterval(() => {
+    flushPendingSheetSync();
+  }, 20000);
 
   loadConfig();
 })();
