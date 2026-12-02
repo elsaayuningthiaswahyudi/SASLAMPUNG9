@@ -2,6 +2,9 @@
  * Google Apps Script — Penyimpanan Otomatis Jawaban Siswa
  * Aplikasi SAS Bahasa Lampung Kelas 9 (Anti-Curang)
  *
+ * Catatan: Bukti foto kamera siswa hanya ditampilkan di Portal Pengawas / Guru
+ * dan TIDAK dikirim atau disimpan ke Google Drive maupun Google Spreadsheet.
+ *
  * Cara pakai singkat:
  * 1. Buka Google Spreadsheet baru -> Ekstensi -> Apps Script
  * 2. Hapus kode lama, tempel seluruh kode ini, lalu Simpan (Ctrl/Cmd + S)
@@ -13,64 +16,7 @@
 
 const SHEET_REKAP = "Rekap_Nilai";
 const SHEET_DETAIL = "Detail_Jawaban_50_Soal";
-const CAMERA_FOLDER_NAME = "SAS_Bukti_Kamera_Lampung9";
 const TOTAL_SOAL = 50;
-
-function getCameraFolder() {
-  const folders = DriveApp.getFoldersByName(CAMERA_FOLDER_NAME);
-  if (folders.hasNext()) {
-    return folders.next();
-  }
-  return DriveApp.createFolder(CAMERA_FOLDER_NAME);
-}
-
-function aktifkanIzinGoogleDrive() {
-  const folder = getCameraFolder();
-  return "Izin Google Drive aktif! Folder bukti kamera: " + folder.getName();
-}
-
-function saveCameraToCache(id, snapshots) {
-  try {
-    const cache = CacheService.getScriptCache();
-    const raw = JSON.stringify(snapshots || []);
-    const chunkSize = 75000;
-    const totalChunks = Math.ceil(raw.length / chunkSize);
-    if (totalChunks > 10) return false;
-    const batch = {};
-    batch["cam_meta_" + id] = String(totalChunks);
-    for (let i = 0; i < totalChunks; i++) {
-      batch["cam_chunk_" + id + "_" + i] = raw.slice(i * chunkSize, (i + 1) * chunkSize);
-    }
-    cache.putAll(batch, 21600);
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-function loadCameraFromCache(id) {
-  try {
-    const cache = CacheService.getScriptCache();
-    const countStr = cache.get("cam_meta_" + id);
-    const totalChunks = parseInt(countStr || "0", 10);
-    if (!totalChunks || totalChunks < 1) return [];
-    const keys = [];
-    for (let i = 0; i < totalChunks; i++) {
-      keys.push("cam_chunk_" + id + "_" + i);
-    }
-    const map = cache.getAll(keys);
-    let raw = "";
-    for (let i = 0; i < totalChunks; i++) {
-      const part = map["cam_chunk_" + id + "_" + i];
-      if (!part) return [];
-      raw += part;
-    }
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (_) {
-    return [];
-  }
-}
 
 function getOrCreateSheets() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -199,27 +145,6 @@ function upsertSubmission(sheets, data, rekapMap, detailMap) {
     detailMap[id] = detail.getLastRow();
   }
 
-  if (Array.isArray(data.cameraSnapshots) && data.cameraSnapshots.length > 0) {
-    saveCameraToCache(id, data.cameraSnapshots);
-    try {
-      const folder = getCameraFolder();
-      const fileName = id + ".json";
-      const content = JSON.stringify({
-        id: id,
-        studentName: data.studentName || "",
-        studentClass: data.studentClass || "",
-        submittedAt: submittedAt,
-        snapshots: data.cameraSnapshots
-      });
-      const existingFiles = folder.getFilesByName(fileName);
-      if (existingFiles.hasNext()) {
-        existingFiles.next().setContent(content);
-      } else {
-        folder.createFile(fileName, content, MimeType.PLAIN_TEXT);
-      }
-    } catch (_) {}
-  }
-
   return id;
 }
 
@@ -288,40 +213,12 @@ function doGet(e) {
     const ssUrl = sheets.ss.getUrl();
 
     if (action === "ping") {
-      let hasDriveAccess = false;
-      try {
-        DriveApp.getRootFolder();
-        hasDriveAccess = true;
-      } catch (_) {}
       return jsonResponse({
         ok: true,
-        hasDriveAccess: hasDriveAccess,
-        message: hasDriveAccess
-          ? "Koneksi Google Spreadsheet & Penyimpanan Foto Permanen (Drive) aktif!"
-          : "Koneksi Google Spreadsheet SAS Bahasa Lampung Kelas 9 aktif!",
+        message: "Koneksi Google Spreadsheet SAS Bahasa Lampung Kelas 9 aktif!",
         spreadsheetName: sheets.ss.getName(),
         spreadsheetUrl: ssUrl
       });
-    }
-
-    if (action === "snapshots") {
-      const targetId = String(e && e.parameter && e.parameter.id ? e.parameter.id : "").trim();
-      if (!targetId) {
-        return jsonResponse({ ok: false, snapshots: [] });
-      }
-      let snaps = [];
-      try {
-        const folder = getCameraFolder();
-        const files = folder.getFilesByName(targetId + ".json");
-        if (files.hasNext()) {
-          const parsed = JSON.parse(files.next().getBlob().getDataAsString() || "{}");
-          if (Array.isArray(parsed.snapshots)) snaps = parsed.snapshots;
-        }
-      } catch (_) {}
-      if (snaps.length === 0) {
-        snaps = loadCameraFromCache(targetId);
-      }
-      return jsonResponse({ ok: true, id: targetId, snapshots: snaps });
     }
 
     const detailAnswersById = {};

@@ -26,7 +26,8 @@ Aplikasi ujian berbasis web untuk pelaksanaan **Sumatif Akhir Semester (SAS) Bah
 6. **Panel Pengawas / Guru (`pengawas.html`) & Google Spreadsheet**
    - Dilindungi PIN pengawas (default: `GURU2026`).
    - Mengubah **Kode Masuk**, **Durasi Ujian**, visibilitas skor siswa, dan **URL Web App Google Spreadsheet** (`google-apps-script/Code.gs`).
-   - Auto-sinkronisasi setiap 15 detik antara penyimpanan lokal, server lokal, dan Google Spreadsheet.
+   - Auto-sinkronisasi setiap 15 detik antara penyimpanan lokal, server lokal, dan Google Spreadsheet (khusus jawaban & nilai).
+   - **Bukti foto kamera siswa hanya tampil di Portal Pengawas / Guru** (dikirim langsung melalui IndexedDB, server lokal `/api/snapshots`, atau PeerJS P2P — tidak masuk ke Google Drive maupun Google Spreadsheet).
    - Melihat rekap nilai, rincian 50 jawaban siswa, status pelanggaran, riwayat waktu kejadian, tangkapan foto kamera pengawas, ekspor **CSV (Excel)**, serta pratinjau seluruh **50 soal + kunci & pembahasan**.
 
 ## Cara Menjalankan

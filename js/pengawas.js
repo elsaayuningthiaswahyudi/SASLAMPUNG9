@@ -8,10 +8,12 @@
   const PROCTOR_PIN_HASH = "7ecd877ee832f0dd6af73c1b9066cf494b2e3aec33bdaeaee040f7570d5d5039";
 
   let submissions = [];
+  let cameraBundles = [];
   let activeSpreadsheetUrl = window.EXAM_METADATA?.spreadsheetWebhookUrl || "";
   let cachedSheetViewUrl = localStorage.getItem(STORAGE_SHEET_VIEW_KEY) || "";
   let refreshTimer = null;
   let autoSyncBusy = false;
+  let cameraBridge = null;
 
   const pinGate = document.getElementById("pinGate");
   const dashboardContent = document.getElementById("dashboardContent");
@@ -56,6 +58,10 @@
   const detailAnswers = document.getElementById("detailAnswers");
   const detailSnapshots = document.getElementById("detailSnapshots");
   const btnCloseDetail = document.getElementById("btnCloseDetail");
+
+  const cameraBridgeStatus = document.getElementById("cameraBridgeStatus");
+  const cameraGalleryGrid = document.getElementById("cameraGalleryGrid");
+  const btnClearCamera = document.getElementById("btnClearCamera");
 
   function showSheetStatus(type, msg) {
     sheetStatusMsg.className = `alert-box alert-${type}`;
@@ -153,6 +159,7 @@
         "Pengaturan tersimpan di browser ini. Agar semua siswa di GitHub Pages otomatis tersimpan ke Spreadsheet, bagikan ujian lewat tombol '🔗 Salin Link Ujian Siswa' ATAU isi spreadsheetWebhookUrl di js/questions.js lalu push ke GitHub."
       );
     }
+    if (cameraBridge) cameraBridge.restartIfCodeChanged();
     loadSubmissions();
   });
 
@@ -184,18 +191,17 @@
     }
   }
 
-  function toSheetPayload(s, includeSnaps = true) {
-    const payload = Object.assign({}, s);
-    if (includeSnaps && Array.isArray(s.snapshots) && s.snapshots.length > 0) {
-      payload.cameraSnapshots = s.snapshots.slice(0, 8);
-    }
-    delete payload.snapshots;
-    delete payload.snapshotCountFromSheet;
-    return payload;
+  // Bukti kamera tidak pernah dikirim ke Google Spreadsheet / Drive
+  function stripSnapshotsForSheet(rec) {
+    const clean = Object.assign({}, rec);
+    delete clean.snapshots;
+    delete clean.cameraSnapshots;
+    delete clean.snapshotCountFromSheet;
+    return clean;
   }
 
   async function postRecordToSheet(url, s) {
-    const payload = toSheetPayload(s, true);
+    const payload = stripSnapshotsForSheet(s);
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -227,7 +233,7 @@
 
   async function pushRecordsToSheet(url, records) {
     if (!url || !records || records.length === 0) return 0;
-    const payloads = records.map((r) => toSheetPayload(r, false));
+    const payloads = records.map(stripSnapshotsForSheet);
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -248,6 +254,42 @@
       if (await postRecordToSheet(url, r)) sent++;
     }
     return sent;
+  }
+
+  function attachCameraToSubmissions(mergedMap, bundles) {
+    if (!window.CameraBridge || !Array.isArray(bundles)) return;
+    const bySubId = new Map();
+    const byStudentKey = new Map();
+    bundles.forEach((b) => {
+      if (b.submissionId) {
+        const prev = bySubId.get(b.submissionId);
+        bySubId.set(
+          b.submissionId,
+          prev ? window.CameraBridge.mergeSnapshots(prev, b.snapshots || []) : b.snapshots || []
+        );
+      }
+      const sk = window.CameraBridge.makeStudentKey(b.studentName, b.studentClass);
+      if (sk) {
+        const prevSk = byStudentKey.get(sk);
+        byStudentKey.set(
+          sk,
+          prevSk ? window.CameraBridge.mergeSnapshots(prevSk, b.snapshots || []) : b.snapshots || []
+        );
+      }
+    });
+
+    mergedMap.forEach((sub) => {
+      const snapsById = bySubId.get(sub.id) || [];
+      const snapsByStudent =
+        byStudentKey.get(window.CameraBridge.makeStudentKey(sub.studentName, sub.studentClass)) || [];
+      const combined = window.CameraBridge.mergeSnapshots(
+        sub.snapshots || [],
+        window.CameraBridge.mergeSnapshots(snapsById, snapsByStudent)
+      );
+      if (combined.length > 0) {
+        sub.snapshots = combined;
+      }
+    });
   }
 
   async function loadSubmissions() {
@@ -333,10 +375,105 @@
       syncSourceInfo.textContent = `Sumber aktif: ${sources.join(" + ")} • Pembaruan otomatis tiap 15 detik (${new Date().toLocaleTimeString("id-ID")})`;
     }
 
+    if (cameraBridge) {
+      cameraBundles = await cameraBridge.loadAllBundles();
+      attachCameraToSubmissions(mergedMap, cameraBundles);
+    }
+
     submissions = Array.from(mergedMap.values()).sort(
       (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
     );
     renderSubmissions();
+    renderCameraGallery();
+  }
+
+  function renderCameraGallery() {
+    if (!cameraGalleryGrid) return;
+    if (!cameraBundles || cameraBundles.length === 0) {
+      cameraGalleryGrid.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem; grid-column: 1 / -1;">Belum ada bukti foto kamera siswa yang masuk ke Portal Pengawas.</p>`;
+      return;
+    }
+
+    const consolidatedMap = new Map();
+    cameraBundles.forEach((b) => {
+      const sk = window.CameraBridge
+        ? window.CameraBridge.makeStudentKey(b.studentName, b.studentClass)
+        : `${b.studentName}_${b.studentClass}`;
+      const prev = consolidatedMap.get(sk);
+      if (!prev) {
+        consolidatedMap.set(sk, Object.assign({}, b));
+      } else {
+        consolidatedMap.set(
+          sk,
+          Object.assign({}, prev, b, {
+            submissionId: b.submissionId || prev.submissionId,
+            snapshots: window.CameraBridge
+              ? window.CameraBridge.mergeSnapshots(prev.snapshots || [], b.snapshots || [])
+              : [...(prev.snapshots || []), ...(b.snapshots || [])]
+          })
+        );
+      }
+    });
+
+    cameraGalleryGrid.innerHTML = "";
+    consolidatedMap.forEach((b) => {
+      const snaps = b.snapshots || [];
+      const latest = snaps[snaps.length - 1];
+      if (!latest || !latest.image) return;
+      const card = document.createElement("div");
+      card.className = "snap-item";
+      card.style.cursor = "pointer";
+      card.innerHTML = `
+        <img src="${latest.image}" alt="Kamera ${escapeHtml(b.studentName)}" />
+        <div class="cap" style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <span><strong>${escapeHtml(b.studentName || "Siswa")}</strong> (${escapeHtml(b.studentClass || "-")})</span>
+          <span class="badge badge-ok" style="font-size:0.7rem;">${snaps.length} foto</span>
+        </div>
+        <div style="padding: 0 8px 8px; font-size:0.72rem; color: var(--slate-500);">
+          Terakhir: ${escapeHtml(latest.tag || "foto")} • ${latest.time ? new Date(latest.time).toLocaleTimeString("id-ID") : ""}
+        </div>
+      `;
+      card.addEventListener("click", () => {
+        const matchedSub = submissions.find(
+          (s) =>
+            s.id === b.submissionId ||
+            (window.CameraBridge &&
+              window.CameraBridge.makeStudentKey(s.studentName, s.studentClass) ===
+                window.CameraBridge.makeStudentKey(b.studentName, b.studentClass))
+        );
+        if (matchedSub) {
+          openDetailModal(matchedSub);
+        } else {
+          openCameraOnlyModal(b);
+        }
+      });
+      cameraGalleryGrid.appendChild(card);
+    });
+  }
+
+  function openCameraOnlyModal(bundle) {
+    detailTitle.textContent = `${bundle.studentName || "Siswa"} — Kelas ${bundle.studentClass || "-"}`;
+    detailSubtitle.textContent = `Bukti Kamera Langsung (${(bundle.snapshots || []).length} foto • siswa masih mengerjakan / belum submit)`;
+    detailLogs.innerHTML = `<div class="alert-box alert-info"><span>📡</span><span>Foto diterima langsung oleh Portal Pengawas saat ujian berlangsung (tidak masuk ke Google Drive/Spreadsheet).</span></div>`;
+    detailAnswers.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem;">Jawaban &amp; skor akan muncul setelah siswa menekan Selesai &amp; Kirim.</p>`;
+    renderSnapshotsIntoModal(bundle.snapshots || []);
+    detailModal.classList.remove("hidden");
+  }
+
+  function renderSnapshotsIntoModal(snaps) {
+    if (!snaps || snaps.length === 0) {
+      detailSnapshots.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem;">Belum ada tangkapan kamera tersimpan di Portal Pengawas untuk peserta ini.</p>`;
+      return;
+    }
+    detailSnapshots.innerHTML = snaps
+      .map(
+        (snap) => `
+        <div class="snap-item">
+          <img src="${snap.image}" alt="Snapshot ${escapeHtml(snap.tag)}" />
+          <div class="cap">${escapeHtml(snap.tag)} • ${new Date(snap.time).toLocaleTimeString("id-ID")}</div>
+        </div>`
+      )
+      .join("");
   }
 
   function renderSubmissions() {
@@ -373,9 +510,7 @@
         timeStyle: "medium"
       });
 
-      const localSnapCount = Array.isArray(s.snapshots) ? s.snapshots.length : 0;
-      const detailBtnLabel =
-        localSnapCount > 0 ? `📋 Jawaban, Foto (${localSnapCount}) &amp; Log` : "📋 Jawaban, Foto &amp; Log";
+      const snapCount = Array.isArray(s.snapshots) ? s.snapshots.length : 0;
       tr.innerHTML = `
         <td>${idx + 1}</td>
         <td><strong>${escapeHtml(s.studentName)}</strong></td>
@@ -385,26 +520,14 @@
         <td>${vBadge}</td>
         <td>${statusBadge}</td>
         <td>${timeStr}</td>
-        <td><button type="button" class="btn btn-outline btn-sm btn-detail">${detailBtnLabel}</button></td>
+        <td><button type="button" class="btn btn-outline btn-sm btn-detail">📋 Jawaban, Foto (${snapCount}) &amp; Log</button></td>
       `;
-      tr.querySelector(".btn-detail").addEventListener("click", () => openDetailModal(s, tr.querySelector(".btn-detail")));
+      tr.querySelector(".btn-detail").addEventListener("click", () => openDetailModal(s));
       submissionsBody.appendChild(tr);
     });
   }
 
-  function renderSnapshotsGrid(snaps) {
-    detailSnapshots.innerHTML = snaps
-      .map(
-        (snap) => `
-        <div class="snap-item">
-          <img src="${snap.image}" alt="Snapshot ${escapeHtml(snap.tag)}" />
-          <div class="cap">${escapeHtml(snap.tag)} • ${new Date(snap.time).toLocaleTimeString("id-ID")}</div>
-        </div>`
-      )
-      .join("");
-  }
-
-  async function openDetailModal(s, triggerBtn = null) {
+  function openDetailModal(s) {
     detailTitle.textContent = `${s.studentName} — Kelas ${s.studentClass}`;
     detailSubtitle.textContent = `Skor: ${s.score} (${s.correctCount}/50 benar) • ${s.submitReason || ""}`;
 
@@ -436,38 +559,8 @@
     }).join("");
     detailAnswers.innerHTML = `<div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap:6px;">${ansGrid}</div>`;
 
+    renderSnapshotsIntoModal(Array.isArray(s.snapshots) ? s.snapshots : []);
     detailModal.classList.remove("hidden");
-
-    const snaps = Array.isArray(s.snapshots) ? s.snapshots : [];
-    if (snaps.length > 0) {
-      renderSnapshotsGrid(snaps);
-      return;
-    }
-
-    const sheetUrl = getSpreadsheetUrl();
-    if (sheetUrl) {
-      detailSnapshots.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem;">⏳ Memuat tangkapan kamera siswa untuk Portal Pengawas...</p>`;
-      try {
-        const sep = sheetUrl.includes("?") ? "&" : "?";
-        const res = await fetch(
-          `${sheetUrl}${sep}action=snapshots&id=${encodeURIComponent(s.id)}&_t=${Date.now()}`,
-          { cache: "no-store" }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.ok && Array.isArray(data.snapshots) && data.snapshots.length > 0) {
-            s.snapshots = data.snapshots;
-            renderSnapshotsGrid(data.snapshots);
-            if (triggerBtn) {
-              triggerBtn.textContent = `📋 Jawaban, Foto (${data.snapshots.length}) & Log`;
-            }
-            return;
-          }
-        }
-      } catch (_) {}
-    }
-
-    detailSnapshots.innerHTML = `<p style="color: var(--slate-500); font-size: 0.9rem;">Belum ada tangkapan kamera tersimpan untuk peserta ini.</p>`;
   }
 
   btnCloseDetail.addEventListener("click", () => detailModal.classList.add("hidden"));
@@ -522,15 +615,14 @@
   });
 
   btnClearData.addEventListener("click", async () => {
-    if (!confirm("Yakin ingin menghapus seluruh data hasil ujian peserta?")) return;
+    if (!confirm("Yakin ingin menghapus seluruh data hasil ujian di penyimpanan lokal & server lokal?")) return;
     localStorage.removeItem(STORAGE_SUBMISSIONS_KEY);
     if (location.protocol.startsWith("http")) {
       try {
         await fetch("/api/submissions", { method: "DELETE" });
       } catch (_) {}
     }
-    submissions = [];
-    renderSubmissions();
+    loadSubmissions();
   });
 
   let bankBuilt = false;
@@ -557,22 +649,14 @@
             )} ${isKey ? "✓" : ""}</li>`;
           })
           .join("");
-        const imgHtml = q.image
-          ? `<img src="${q.image}" alt="Soal ${q.id}" style="width:240px; border-radius:8px; border:1px solid var(--slate-200); background:#fff;" />`
-          : "";
         return `
           <div style="border:1px solid var(--slate-200); border-radius:12px; padding:14px; margin-bottom:12px; background: var(--slate-50);">
-            <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:flex-start;">
-              ${imgHtml}
-              <div style="flex:1; min-width:260px;">
-                <span class="q-bab-tag">${escapeHtml(q.bab)}</span>
-                <p style="font-weight:700; margin:6px 0;">${q.id}. ${escapeHtml(q.question)}</p>
-                <ul style="list-style:none; margin-bottom:8px;">${opts}</ul>
-                <p style="font-size:0.85rem; color: var(--primary-dark); background:#fff; padding:8px 10px; border-radius:8px; border:1px solid var(--slate-200);">
-                  <strong>Kunci: ${q.answer}</strong> — ${escapeHtml(q.explanation)}
-                </p>
-              </div>
-            </div>
+            <span class="q-bab-tag">${escapeHtml(q.bab)}</span>
+            <p style="font-weight:700; margin:6px 0;">${q.id}. ${escapeHtml(q.question)}</p>
+            <ul style="list-style:none; margin-bottom:8px;">${opts}</ul>
+            <p style="font-size:0.85rem; color: var(--primary-dark); background:#fff; padding:8px 10px; border-radius:8px; border:1px solid var(--slate-200);">
+              <strong>Kunci: ${q.answer}</strong> — ${escapeHtml(q.explanation)}
+            </p>
           </div>
         `;
       }).join("");
@@ -702,10 +786,7 @@
       const data = await res.json();
       if (data && data.ok) {
         if (data.spreadsheetUrl) saveSheetViewUrl(data.spreadsheetUrl);
-        showSheetStatus(
-          data.hasDriveAccess === false ? "info" : "success",
-          data.message || "Koneksi Google Spreadsheet berhasil!"
-        );
+        showSheetStatus("success", data.message || "Koneksi Google Spreadsheet berhasil!");
       } else {
         showSheetStatus("danger", data?.error || "Respon Spreadsheet tidak valid.");
       }
@@ -796,12 +877,62 @@
     });
   }
 
+  function initCameraBridge() {
+    if (!window.CameraBridge) return;
+    if (cameraBridge) cameraBridge.stop();
+    cameraBridge = new window.CameraBridge.ProctorCameraBridge({
+      getAccessCode: () => cfgAccessCode.value || window.EXAM_METADATA?.defaultAccessCode || "SASLAMPUNG9",
+      onStatusChange: (status, msg) => {
+        if (!cameraBridgeStatus) return;
+        const cls =
+          status === "online"
+            ? "alert-success"
+            : status === "connecting"
+            ? "alert-info"
+            : "alert-warning";
+        const icon = status === "online" ? "📡" : status === "connecting" ? "⏳" : "ℹ️";
+        cameraBridgeStatus.className = `alert-box ${cls}`;
+        cameraBridgeStatus.innerHTML = `<span>${icon}</span><span>${escapeHtml(msg)}</span>`;
+      },
+      onBundleReceived: async () => {
+        if (!cameraBridge) return;
+        cameraBundles = await cameraBridge.loadAllBundles();
+        const map = new Map(submissions.map((s) => [s.id, s]));
+        attachCameraToSubmissions(map, cameraBundles);
+        renderSubmissions();
+        renderCameraGallery();
+      }
+    });
+    cameraBridge.start();
+  }
+
+  if (btnClearCamera) {
+    btnClearCamera.addEventListener("click", async () => {
+      if (!confirm("Hapus seluruh bukti foto kamera yang tersimpan di Portal Pengawas?")) return;
+      if (window.CameraBridge) await window.CameraBridge.clearAllCameraBundles();
+      if (location.protocol.startsWith("http")) {
+        try {
+          await fetch("/api/snapshots", { method: "DELETE" });
+        } catch (_) {}
+      }
+      cameraBundles = [];
+      submissions.forEach((s) => {
+        s.snapshots = [];
+      });
+      renderSubmissions();
+      renderCameraGallery();
+    });
+  }
+
   function unlockDashboard() {
     sessionStorage.setItem(SESSION_AUTH_KEY, "1");
     pinGate.classList.add("hidden");
     dashboardContent.classList.remove("hidden");
     pinError.classList.add("hidden");
-    loadConfig().then(() => loadSubmissions());
+    loadConfig().then(() => {
+      initCameraBridge();
+      loadSubmissions();
+    });
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = window.setInterval(loadSubmissions, 15000);
   }
@@ -811,6 +942,10 @@
     if (refreshTimer) {
       clearInterval(refreshTimer);
       refreshTimer = null;
+    }
+    if (cameraBridge) {
+      cameraBridge.stop();
+      cameraBridge = null;
     }
     dashboardContent.classList.add("hidden");
     pinGate.classList.remove("hidden");

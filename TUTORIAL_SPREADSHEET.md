@@ -85,6 +85,8 @@ Saat siswa mengirimkan jawaban pertama kali (atau saat tes/sinkronisasi), Apps S
 2. **`Detail_Jawaban_50_Soal`**
    Berisi rincian jawaban huruf (`A`/`B`/`C`/`D`/`-`) untuk **No. 1 sampai No. 50** per siswa.
 
+> **Catatan Privasi Kamera:** Bukti foto kamera siswa **hanya ditampilkan di Portal Pengawas / Guru (`pengawas.html`)** dan **tidak dikirim atau disimpan ke Google Drive maupun Google Spreadsheet**.
+
 ---
 
 ## Pemecahan Masalah Cepat

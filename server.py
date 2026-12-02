@@ -81,7 +81,17 @@ def save_camera_bundle(bundle):
     target_path = os.path.join(SNAPSHOTS_DIR, f"{bundle_key}.json")
 
     prev = read_json(target_path, {})
-    merged_snaps = _merge_snapshot_lists(prev.get("snapshots") or [], snaps)
+    extra_snaps = []
+    live_path = os.path.join(SNAPSHOTS_DIR, f"live_{_safe_key(s_key)}.json")
+    if sub_id and os.path.exists(live_path):
+        live_prev = read_json(live_path, {})
+        extra_snaps = live_prev.get("snapshots") or []
+        try:
+            os.remove(live_path)
+        except OSError:
+            pass
+
+    merged_snaps = _merge_snapshot_lists((prev.get("snapshots") or []) + extra_snaps, snaps)
     saved = {
         "key": bundle_key,
         "submissionId": sub_id or prev.get("submissionId", ""),
@@ -114,6 +124,7 @@ def forward_to_spreadsheet_async(spreadsheet_url, record):
 
     payload = dict(record)
     payload.pop("snapshots", None)
+    payload.pop("cameraSnapshots", None)
 
     def _send():
         try:
@@ -195,6 +206,15 @@ class ExamRequestHandler(http.server.SimpleHTTPRequestHandler):
             except Exception as exc:
                 return self._send_json({"error": str(exc)}, status=400)
 
+        if self.path.split("?")[0] == "/api/snapshots":
+            try:
+                bundle = self._read_body()
+                with LOCK:
+                    saved = save_camera_bundle(bundle)
+                return self._send_json({"ok": True, "count": len(saved.get("snapshots", [])) if saved else 0}, status=201)
+            except Exception as exc:
+                return self._send_json({"error": str(exc)}, status=400)
+
         if self.path.split("?")[0] == "/api/submissions":
             try:
                 record = self._read_body()
@@ -227,6 +247,16 @@ class ExamRequestHandler(http.server.SimpleHTTPRequestHandler):
         if self.path.split("?")[0] == "/api/submissions":
             with LOCK:
                 write_json(SUBMISSIONS_FILE, [])
+            return self._send_json({"ok": True})
+        if self.path.split("?")[0] == "/api/snapshots":
+            with LOCK:
+                if os.path.exists(SNAPSHOTS_DIR):
+                    for fname in os.listdir(SNAPSHOTS_DIR):
+                        if fname.endswith(".json"):
+                            try:
+                                os.remove(os.path.join(SNAPSHOTS_DIR, fname))
+                            except OSError:
+                                pass
             return self._send_json({"ok": True})
         return self._send_json({"error": "Not found"}, status=404)
 

@@ -99,6 +99,12 @@
   const resSyncStatus = document.getElementById("resSyncStatus");
   const btnBackLogin = document.getElementById("btnBackLogin");
 
+  const cameraBridge = window.CameraBridge
+    ? new window.CameraBridge.StudentCameraBridge(
+        () => state.config.accessCode || window.EXAM_METADATA?.defaultAccessCode || "SASLAMPUNG9"
+      )
+    : null;
+
   const proctor = new window.ExamProctor({
     maxViolations: window.EXAM_METADATA?.maxViolations || 3,
     onCameraStatus: (status, message) => {
@@ -128,8 +134,19 @@
         examCamDot.className = "dot-live dot-warn";
       }
     },
-    onSnapshotCaptured: () => {
+    onSnapshotCaptured: (entry) => {
       liveSnapCount.textContent = `Snapshot: ${proctor.snapshots.length}`;
+      if (cameraBridge && state.studentName && entry) {
+        cameraBridge.sendBundle(
+          {
+            submissionId: "",
+            studentName: state.studentName,
+            studentClass: state.studentClass,
+            snapshots: [entry]
+          },
+          { waitPeer: false }
+        );
+      }
     },
     onViolation: (strike, maxStrikes, reason) => {
       updateStrikeBadge(strike);
@@ -266,6 +283,7 @@
     } catch (_) {}
 
     flushPendingSheetSync();
+    if (cameraBridge) cameraBridge.flushPending();
   }
 
   function showLoginError(msg) {
@@ -680,6 +698,9 @@
       }
     }
 
+    const cleanRecord = Object.assign({}, submissionRecord);
+    delete cleanRecord.snapshots;
+
     let existingList = [];
     try {
       existingList = JSON.parse(localStorage.getItem(STORAGE_SUBMISSIONS_KEY) || "[]");
@@ -687,7 +708,7 @@
     } catch (_) {
       existingList = [];
     }
-    existingList = [submissionRecord, ...existingList.filter((s) => s.id !== submissionRecord.id)].slice(0, 200);
+    existingList = [cleanRecord, ...existingList.filter((s) => s.id !== cleanRecord.id)].slice(0, 200);
     saveSubmissionsSafely(existingList);
 
     proctor.stopCamera();
@@ -724,10 +745,24 @@
     if (resSyncStatus) {
       resSyncStatus.className = "alert-box alert-info";
       resSyncStatus.innerHTML = sheetUrl
-        ? `<span>⏳</span><span>Menyimpan jawaban otomatis ke Google Spreadsheet &amp; Portal Pengawas...</span>`
-        : `<span>💾</span><span>Menyimpan jawaban ke Portal Pengawas...</span>`;
+        ? `<span>⏳</span><span>Menyimpan jawaban ke Google Spreadsheet &amp; bukti kamera ke Portal Pengawas...</span>`
+        : `<span>💾</span><span>Menyimpan jawaban &amp; bukti kamera ke Portal Pengawas...</span>`;
       resSyncStatus.classList.remove("hidden");
     }
+
+    // Kirim bukti kamera langsung ke Portal Pengawas (IndexedDB + /api/snapshots + PeerJS — TIDAK ke Drive/Spreadsheet)
+    const cameraPromise = cameraBridge
+      ? cameraBridge.sendBundle(
+          {
+            submissionId: submissionRecord.id,
+            studentName: submissionRecord.studentName,
+            studentClass: submissionRecord.studentClass,
+            submittedAt: submissionRecord.submittedAt,
+            snapshots: proctor.snapshots
+          },
+          { waitPeer: true }
+        )
+      : Promise.resolve({ savedLocal: false, sentServer: false, sentPeer: false });
 
     let serverSaved = false;
     if (location.protocol.startsWith("http")) {
@@ -735,49 +770,50 @@
         const srvRes = await fetch("/api/submissions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(submissionRecord)
+          body: JSON.stringify(cleanRecord)
         });
         serverSaved = srvRes.ok;
       } catch (_) {}
     }
 
     if (sheetUrl) {
-      const prioritySnaps = proctor.snapshots.filter((s) => s.tag !== "periodic");
-      const periodicSnaps = proctor.snapshots.filter((s) => s.tag === "periodic");
-      const selectedSnaps = [...prioritySnaps, ...periodicSnaps].slice(0, 8);
-      const sheetPayload = Object.assign({}, submissionRecord, {
-        cameraSnapshots: selectedSnaps
-      });
-      delete sheetPayload.snapshots;
-
-      const sheetResult = await postPayloadToSpreadsheet(sheetUrl, sheetPayload);
+      const sheetResult = await postPayloadToSpreadsheet(sheetUrl, cleanRecord);
       if (sheetResult.ok) {
-        submissionRecord.syncedToSheet = true;
+        cleanRecord.syncedToSheet = true;
         saveSubmissionsSafely(existingList);
         flushPendingSheetSync();
       } else {
-        const queuePayload = Object.assign({}, submissionRecord);
-        delete queuePayload.snapshots;
-        queuePendingSheetSync(queuePayload);
+        queuePendingSheetSync(cleanRecord);
       }
+
+      const camResult = await cameraPromise;
+      const camConfirmed = Boolean(camResult && (camResult.sentServer || camResult.sentPeer));
+      const camMsg = camConfirmed
+        ? "Bukti kamera sudah diterima Portal Pengawas."
+        : "Bukti kamera tersimpan untuk Portal Pengawas (pastikan tab Portal Pengawas terbuka).";
 
       if (resSyncStatus) {
         if (sheetResult.ok && sheetResult.verified) {
           resSyncStatus.className = "alert-box alert-success";
-          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Jawaban otomatis tersimpan ke Google Spreadsheet!</strong> Data sudah masuk ke Portal Pengawas.</span>`;
+          resSyncStatus.innerHTML = `<span>☁️</span><span><strong>Jawaban otomatis tersimpan ke Google Spreadsheet!</strong> ${camMsg}</span>`;
         } else if (sheetResult.ok) {
           resSyncStatus.className = "alert-box alert-success";
-          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban berhasil dikirim ke Google Spreadsheet &amp; Portal Pengawas.</span>`;
+          resSyncStatus.innerHTML = `<span>☁️</span><span>Jawaban dikirim ke Google Spreadsheet. ${camMsg}</span>`;
         } else {
           resSyncStatus.className = "alert-box alert-warning";
-          resSyncStatus.innerHTML = `<span>⚠️</span><span>Koneksi Spreadsheet sedang terganggu; jawaban aman tersimpan ${serverSaved ? "di server pengawas" : "di perangkat ini"} dan akan otomatis dikirim ulang.</span>`;
+          resSyncStatus.innerHTML = `<span>⚠️</span><span>Koneksi Spreadsheet sedang terganggu; jawaban aman tersimpan ${serverSaved ? "di server pengawas" : "di perangkat ini"} dan akan otomatis dikirim ulang. ${camMsg}</span>`;
         }
       }
-    } else if (resSyncStatus) {
-      resSyncStatus.className = serverSaved ? "alert-box alert-success" : "alert-box alert-info";
-      resSyncStatus.innerHTML = serverSaved
-        ? `<span>✅</span><span>Jawaban tersimpan otomatis ke server Portal Pengawas. (Hubungkan Google Spreadsheet di Panel Pengawas untuk sinkronisasi online antar perangkat).</span>`
-        : `<span>💾</span><span>Jawaban tersimpan lokal di perangkat ini. Hubungkan Google Spreadsheet agar semua perangkat masuk ke Portal Pengawas terpusat.</span>`;
+    } else {
+      const camResult = await cameraPromise;
+      if (resSyncStatus) {
+        const camConfirmed = Boolean(camResult && (camResult.sentServer || camResult.sentPeer));
+        resSyncStatus.className = camConfirmed || serverSaved ? "alert-box alert-success" : "alert-box alert-info";
+        resSyncStatus.innerHTML =
+          camConfirmed || serverSaved
+            ? `<span>✅</span><span>Jawaban &amp; bukti kamera diterima Portal Pengawas. (Hubungkan Google Spreadsheet di Panel Pengawas untuk sinkronisasi online antar perangkat).</span>`
+            : `<span>💾</span><span>Jawaban &amp; bukti kamera tersimpan lokal. Hubungkan Google Spreadsheet agar semua jawaban masuk ke Portal Pengawas terpusat.</span>`;
+      }
     }
   }
 
@@ -798,6 +834,7 @@
 
   window.setInterval(() => {
     flushPendingSheetSync();
+    if (cameraBridge) cameraBridge.flushPending();
   }, 20000);
 
   loadConfig();
