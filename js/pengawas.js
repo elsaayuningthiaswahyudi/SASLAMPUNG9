@@ -118,6 +118,24 @@
     cfgDuration.value = cfg.durationMinutes;
     cfgShowScore.value = String(cfg.showScoreToStudent !== false);
     cfgSpreadsheetUrl.value = activeSpreadsheetUrl;
+
+    const isOnlineStaticHost =
+      location.protocol.startsWith("http") && !["localhost", "127.0.0.1"].includes(location.hostname);
+    if (isOnlineStaticHost && !activeSpreadsheetUrl) {
+      showSheetStatus(
+        "danger",
+        `Portal berjalan online (${location.hostname}) tanpa server lokal. Tempel URL Web App Google Spreadsheet (/exec), klik Simpan Pengaturan, lalu bagikan link lewat '🔗 Salin Link Ujian Siswa' (atau isi spreadsheetWebhookUrl di js/questions.js) agar jawaban semua siswa otomatis masuk.`
+      );
+    } else if (
+      isOnlineStaticHost &&
+      activeSpreadsheetUrl &&
+      !(window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim()
+    ) {
+      showSheetStatus(
+        "info",
+        `URL Spreadsheet tersimpan di browser ini. Pastikan siswa membuka link dari tombol '🔗 Salin Link Ujian Siswa' ATAU isi spreadsheetWebhookUrl di js/questions.js lalu push ke GitHub agar semua siswa di ${location.hostname} otomatis tersambung.`
+      );
+    }
   }
 
   configForm.addEventListener("submit", async (e) => {
@@ -149,14 +167,16 @@
     }
     cfgSavedMsg.classList.remove("hidden");
     setTimeout(() => cfgSavedMsg.classList.add("hidden"), 2500);
+    const isOnlineStaticHost =
+      location.protocol.startsWith("http") && !["localhost", "127.0.0.1"].includes(location.hostname);
     if (
       activeSpreadsheetUrl &&
-      location.hostname.endsWith("github.io") &&
+      isOnlineStaticHost &&
       !(window.EXAM_METADATA?.spreadsheetWebhookUrl || "").trim()
     ) {
       showSheetStatus(
         "info",
-        "Pengaturan tersimpan di browser ini. Agar semua siswa di GitHub Pages otomatis tersimpan ke Spreadsheet, bagikan ujian lewat tombol '🔗 Salin Link Ujian Siswa' ATAU isi spreadsheetWebhookUrl di js/questions.js lalu push ke GitHub."
+        `Pengaturan tersimpan di browser ini. Agar semua siswa di ${location.hostname} otomatis tersimpan ke Spreadsheet, bagikan ujian lewat tombol '🔗 Salin Link Ujian Siswa' ATAU isi spreadsheetWebhookUrl di js/questions.js lalu push ke GitHub.`
       );
     }
     if (cameraBridge) cameraBridge.restartIfCodeChanged();
