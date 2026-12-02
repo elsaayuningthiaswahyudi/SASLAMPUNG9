@@ -244,11 +244,28 @@ class ExamRequestHandler(http.server.SimpleHTTPRequestHandler):
         return self._send_json({"error": "Not found"}, status=404)
 
     def do_DELETE(self):
-        if self.path.split("?")[0] == "/api/submissions":
+        path_only = self.path.split("?")[0]
+        if path_only == "/api/submissions":
+            query = self.path.split("?", 1)[1] if "?" in self.path else ""
+            target_id = ""
+            if query:
+                from urllib.parse import parse_qs
+                target_id = (parse_qs(query).get("id") or [""])[0].strip()
             with LOCK:
-                write_json(SUBMISSIONS_FILE, [])
-            return self._send_json({"ok": True})
-        if self.path.split("?")[0] == "/api/snapshots":
+                if target_id:
+                    subs = read_json(SUBMISSIONS_FILE, [])
+                    subs = [s for s in subs if str(s.get("id") or "") != target_id]
+                    write_json(SUBMISSIONS_FILE, subs)
+                    snap_path = os.path.join(SNAPSHOTS_DIR, f"sub_{_safe_key(target_id)}.json")
+                    if os.path.exists(snap_path):
+                        try:
+                            os.remove(snap_path)
+                        except OSError:
+                            pass
+                else:
+                    write_json(SUBMISSIONS_FILE, [])
+            return self._send_json({"ok": True, "deletedId": target_id or None})
+        if path_only == "/api/snapshots":
             with LOCK:
                 if os.path.exists(SNAPSHOTS_DIR):
                     for fname in os.listdir(SNAPSHOTS_DIR):

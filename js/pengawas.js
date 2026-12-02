@@ -581,11 +581,92 @@
         <td>${vBadge}</td>
         <td>${statusBadge}</td>
         <td>${timeStr}</td>
-        <td><button type="button" class="btn btn-outline btn-sm btn-detail">📋 Jawaban, Foto (${snapCount}) &amp; Log</button></td>
+        <td>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline btn-sm btn-detail">📋 Jawaban, Foto (${snapCount}) &amp; Log</button>
+            <button type="button" class="btn btn-danger btn-sm btn-delete-row" title="Hapus hasil ujian peserta ini">🗑️ Hapus</button>
+          </div>
+        </td>
       `;
       tr.querySelector(".btn-detail").addEventListener("click", () => openDetailModal(s));
+      tr.querySelector(".btn-delete-row").addEventListener("click", () => deleteSingleSubmission(s));
       submissionsBody.appendChild(tr);
     });
+  }
+
+  async function deleteFromSheetAction(url, payload) {
+    if (!url) return false;
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload)
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        return Boolean(data && data.ok);
+      }
+      return false;
+    } catch (_) {
+      try {
+        await fetch(url, {
+          method: "POST",
+          mode: "no-cors",
+          body: JSON.stringify(payload)
+        });
+        return true;
+      } catch (__) {
+        return false;
+      }
+    }
+  }
+
+  async function deleteSingleSubmission(s) {
+    const label = `${s.studentName || "Siswa"} (${s.studentClass || "-"})`;
+    if (
+      !confirm(
+        `Hapus jawaban hasil ujian "${label}"?\nData akan dihapus dari Portal Pengawas, bukti kamera peserta ini, dan Google Spreadsheet (jika terhubung).`
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const localList = JSON.parse(localStorage.getItem(STORAGE_SUBMISSIONS_KEY) || "[]");
+      if (Array.isArray(localList)) {
+        localStorage.setItem(
+          STORAGE_SUBMISSIONS_KEY,
+          JSON.stringify(localList.filter((item) => item && item.id !== s.id))
+        );
+      }
+    } catch (_) {}
+
+    if (window.CameraBridge && window.CameraBridge.deleteCameraBundle) {
+      await window.CameraBridge.deleteCameraBundle(s.id, s.studentName, s.studentClass);
+    }
+
+    if (location.protocol.startsWith("http")) {
+      try {
+        await fetch(`/api/submissions?id=${encodeURIComponent(s.id)}`, { method: "DELETE" });
+      } catch (_) {}
+    }
+
+    const sheetUrl = getSpreadsheetUrl();
+    if (sheetUrl) {
+      const ok = await deleteFromSheetAction(sheetUrl, { action: "delete", id: s.id });
+      if (ok) {
+        showSheetStatus("success", `Hasil ujian "${label}" berhasil dihapus dari Portal Pengawas & Spreadsheet.`);
+      } else {
+        showSheetStatus(
+          "info",
+          `Hasil ujian "${label}" dihapus dari perangkat ini. Jika muncul lagi dari Spreadsheet, perbarui Code.gs di Apps Script & Deploy versi baru agar hapus di Spreadsheet ikut aktif.`
+        );
+      }
+    } else {
+      showSheetStatus("success", `Hasil ujian "${label}" berhasil dihapus.`);
+    }
+
+    await loadSubmissions();
   }
 
   function openDetailModal(s) {
@@ -676,12 +757,29 @@
   });
 
   btnClearData.addEventListener("click", async () => {
-    if (!confirm("Yakin ingin menghapus seluruh data hasil ujian di penyimpanan lokal & server lokal?")) return;
+    const sheetUrl = getSpreadsheetUrl();
+    const msg = sheetUrl
+      ? "Yakin ingin menghapus SELURUH jawaban hasil ujian siswa dari Portal Pengawas, bukti kamera, DAN Google Spreadsheet?"
+      : "Yakin ingin menghapus seluruh data hasil ujian di penyimpanan lokal & server lokal?";
+    if (!confirm(msg)) return;
     localStorage.removeItem(STORAGE_SUBMISSIONS_KEY);
+    if (window.CameraBridge) await window.CameraBridge.clearAllCameraBundles();
     if (location.protocol.startsWith("http")) {
       try {
         await fetch("/api/submissions", { method: "DELETE" });
+        await fetch("/api/snapshots", { method: "DELETE" });
       } catch (_) {}
+    }
+    if (sheetUrl) {
+      const ok = await deleteFromSheetAction(sheetUrl, { action: "deleteAll" });
+      if (ok) {
+        showSheetStatus("success", "Seluruh hasil ujian siswa berhasil dihapus dari Portal Pengawas & Spreadsheet.");
+      } else {
+        showSheetStatus(
+          "info",
+          "Data lokal dihapus. Jika data di Spreadsheet masih tampil, pastikan Code.gs di Apps Script sudah diperbarui ke versi terbaru."
+        );
+      }
     }
     loadSubmissions();
   });

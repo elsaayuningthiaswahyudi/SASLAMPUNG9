@@ -194,6 +194,27 @@ function upsertSubmission(sheets, data, rekapMap, detailMap) {
   return id;
 }
 
+function deleteRowsById(sheet, targetId) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2 || !targetId) return 0;
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  let deleted = 0;
+  for (let i = ids.length - 1; i >= 0; i--) {
+    if (String(ids[i][0] || "").trim() === targetId) {
+      sheet.deleteRow(i + 2);
+      deleted++;
+    }
+  }
+  return deleted;
+}
+
+function clearSheetRows(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    sheet.deleteRows(2, lastRow - 1);
+  }
+}
+
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -228,6 +249,25 @@ function doPost(e) {
     }
 
     const sheets = getOrCreateSheets();
+
+    if (data.action === "delete") {
+      const targetId = String(data.id || "").trim();
+      const delRekap = deleteRowsById(sheets.rekap, targetId);
+      const delDetail = deleteRowsById(sheets.detail, targetId);
+      try {
+        CacheService.getScriptCache().remove("cam_meta_" + targetId);
+      } catch (_) {}
+      SpreadsheetApp.flush();
+      return jsonResponse({ ok: true, action: "delete", id: targetId, deleted: delRekap + delDetail });
+    }
+
+    if (data.action === "deleteAll") {
+      clearSheetRows(sheets.rekap);
+      clearSheetRows(sheets.detail);
+      SpreadsheetApp.flush();
+      return jsonResponse({ ok: true, action: "deleteAll" });
+    }
+
     const rekapMap = buildIdRowMap(sheets.rekap);
     const detailMap = buildIdRowMap(sheets.detail);
 

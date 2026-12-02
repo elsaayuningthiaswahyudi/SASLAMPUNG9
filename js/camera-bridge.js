@@ -184,6 +184,25 @@
     } catch (_) {}
   }
 
+  async function deleteCameraBundle(submissionId, studentName, studentClass) {
+    try {
+      const db = await openDb();
+      await new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, "readwrite");
+        const store = tx.objectStore(STORE_NAME);
+        if (submissionId) {
+          store.delete(`sub:${submissionId}`);
+        }
+        const sk = makeStudentKey(studentName, studentClass);
+        if (sk) {
+          store.delete(`live:${sk}`);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch (_) {}
+  }
+
   function buildProctorPeerId(accessCode) {
     const clean = String(accessCode || "SASLAMPUNG9")
       .trim()
@@ -663,6 +682,7 @@
     saveCameraBundle,
     getAllCameraBundles,
     clearAllCameraBundles,
+    deleteCameraBundle,
     makeStudentKey,
     mergeSnapshots
   };
