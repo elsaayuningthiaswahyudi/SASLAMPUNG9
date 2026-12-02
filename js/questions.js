@@ -11,7 +11,7 @@ window.EXAM_METADATA = {
   durationMinutes: 90,
   defaultAccessCode: "SASLAMPUNG9",
   maxViolations: 3,
-  spreadsheetWebhookUrl: ""
+  spreadsheetWebhookUrl: "https://script.google.com/macros/s/AKfycbw0B9vAJPIqdZREReee5lo4PmZhna2cz-zLpmHnLRT3KMfuJ96Kk7sED_i-1EpZwyvINw/exec"
 };
 
 window.EXAM_PASSAGES = {
