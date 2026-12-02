@@ -777,6 +777,18 @@
     }
 
     if (sheetUrl) {
+      const prioritySnaps = proctor.snapshots.filter((s) => s.tag !== "periodic");
+      const periodicSnaps = proctor.snapshots.filter((s) => s.tag === "periodic");
+      const relaySnaps = [...prioritySnaps, ...periodicSnaps].slice(0, 8);
+      const relayPromise =
+        relaySnaps.length > 0
+          ? postPayloadToSpreadsheet(sheetUrl, {
+              action: "camRelay",
+              id: submissionRecord.id,
+              snapshots: relaySnaps
+            })
+          : Promise.resolve({ ok: false });
+
       const sheetResult = await postPayloadToSpreadsheet(sheetUrl, cleanRecord);
       if (sheetResult.ok) {
         cleanRecord.syncedToSheet = true;
@@ -786,11 +798,13 @@
         queuePendingSheetSync(cleanRecord);
       }
 
-      const camResult = await cameraPromise;
-      const camConfirmed = Boolean(camResult && (camResult.sentServer || camResult.sentPeer));
+      const [camResult, relayResult] = await Promise.all([cameraPromise, relayPromise]);
+      const camConfirmed = Boolean(
+        (camResult && (camResult.sentServer || camResult.sentPeer)) || (relayResult && relayResult.ok)
+      );
       const camMsg = camConfirmed
-        ? "Bukti kamera sudah diterima Portal Pengawas."
-        : "Bukti kamera tersimpan untuk Portal Pengawas (pastikan tab Portal Pengawas terbuka).";
+        ? "Bukti kamera sudah dikirim ke Portal Pengawas."
+        : "Bukti kamera tersimpan untuk Portal Pengawas.";
 
       if (resSyncStatus) {
         if (sheetResult.ok && sheetResult.verified) {

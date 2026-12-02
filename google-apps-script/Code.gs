@@ -3,7 +3,9 @@
  * Aplikasi SAS Bahasa Lampung Kelas 9 (Anti-Curang)
  *
  * Catatan: Bukti foto kamera siswa hanya ditampilkan di Portal Pengawas / Guru
- * dan TIDAK dikirim atau disimpan ke Google Drive maupun Google Spreadsheet.
+ * dan TIDAK disimpan ke Google Drive maupun ke dalam tabel Google Spreadsheet.
+ * (CacheService hanya dipakai sebagai jalur titipan sementara 6 jam antarperangkat
+ * agar foto siswa bisa tampil di Portal Pengawas pada hosting statis seperti Vercel).
  *
  * Cara pakai singkat:
  * 1. Buka Google Spreadsheet baru -> Ekstensi -> Apps Script
@@ -17,6 +19,50 @@
 const SHEET_REKAP = "Rekap_Nilai";
 const SHEET_DETAIL = "Detail_Jawaban_50_Soal";
 const TOTAL_SOAL = 50;
+
+function saveCamRelayToCache(id, snapshots) {
+  try {
+    if (!id || !Array.isArray(snapshots) || snapshots.length === 0) return false;
+    const cache = CacheService.getScriptCache();
+    const raw = JSON.stringify(snapshots);
+    const chunkSize = 70000;
+    const totalChunks = Math.ceil(raw.length / chunkSize);
+    if (totalChunks > 8) return false;
+    const batch = {};
+    batch["cam_meta_" + id] = String(totalChunks);
+    for (let i = 0; i < totalChunks; i++) {
+      batch["cam_chunk_" + id + "_" + i] = raw.slice(i * chunkSize, (i + 1) * chunkSize);
+    }
+    cache.putAll(batch, 21600); // 6 jam
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function loadCamRelayFromCache(id) {
+  try {
+    if (!id) return [];
+    const cache = CacheService.getScriptCache();
+    const totalChunks = parseInt(cache.get("cam_meta_" + id) || "0", 10);
+    if (!totalChunks || totalChunks < 1) return [];
+    const keys = [];
+    for (let i = 0; i < totalChunks; i++) {
+      keys.push("cam_chunk_" + id + "_" + i);
+    }
+    const map = cache.getAll(keys);
+    let raw = "";
+    for (let i = 0; i < totalChunks; i++) {
+      const part = map["cam_chunk_" + id + "_" + i];
+      if (!part) return [];
+      raw += part;
+    }
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
 
 function getOrCreateSheets() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -168,10 +214,17 @@ function doPost(e) {
       const ss = SpreadsheetApp.getActiveSpreadsheet();
       return jsonResponse({
         ok: true,
+        supportsCamRelay: true,
         message: "Koneksi Google Spreadsheet SAS Bahasa Lampung Kelas 9 berhasil!",
         spreadsheetName: ss.getName(),
         spreadsheetUrl: ss.getUrl()
       });
+    }
+
+    // Jalur titipan sementara ke Portal Pengawas (tidak menyentuh Drive atau Spreadsheet)
+    if (data.action === "camRelay") {
+      const saved = saveCamRelayToCache(String(data.id || "").trim(), data.snapshots || []);
+      return jsonResponse({ ok: saved, id: data.id || "" });
     }
 
     const sheets = getOrCreateSheets();
@@ -209,13 +262,21 @@ function doPost(e) {
 function doGet(e) {
   try {
     const action = e && e.parameter && e.parameter.action ? e.parameter.action : "list";
+
+    if (action === "camFetch") {
+      const targetId = String(e && e.parameter && e.parameter.id ? e.parameter.id : "").trim();
+      const snaps = loadCamRelayFromCache(targetId);
+      return jsonResponse({ ok: true, id: targetId, snapshots: snaps });
+    }
+
     const sheets = getOrCreateSheets();
     const ssUrl = sheets.ss.getUrl();
 
     if (action === "ping") {
       return jsonResponse({
         ok: true,
-        message: "Koneksi Google Spreadsheet SAS Bahasa Lampung Kelas 9 aktif!",
+        supportsCamRelay: true,
+        message: "Koneksi Google Spreadsheet & Relay Kamera Portal Pengawas aktif!",
         spreadsheetName: sheets.ss.getName(),
         spreadsheetUrl: ssUrl
       });

@@ -121,9 +121,16 @@
       this.cameraState = "idle";
     }
 
+    _getActiveVideo() {
+      return (
+        this.videoElements.find((v) => v && v.offsetParent !== null && v.readyState >= 2 && v.videoWidth > 0) ||
+        this.videoElements.find((v) => v && v.readyState >= 2 && v.videoWidth > 0)
+      );
+    }
+
     captureSnapshot(tag = "periodic") {
       if (!this.stream || !this.stream.active) return null;
-      const activeVideo = this.videoElements.find((v) => v && v.readyState >= 2 && v.videoWidth > 0);
+      const activeVideo = this._getActiveVideo();
       if (!activeVideo) return null;
 
       try {
@@ -175,7 +182,7 @@
         this.onCameraStatus("error", "Kamera tidak aktif!");
         return;
       }
-      const activeVideo = this.videoElements.find((v) => v && v.readyState >= 2 && v.videoWidth > 0);
+      const activeVideo = this._getActiveVideo();
       if (!activeVideo) return;
 
       try {

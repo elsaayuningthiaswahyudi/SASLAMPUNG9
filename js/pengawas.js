@@ -400,6 +400,47 @@
       attachCameraToSubmissions(mergedMap, cameraBundles);
     }
 
+    // Tarik foto kamera yang dititipkan di CacheService relay Apps Script jika belum ada di Portal Pengawas
+    if (sheetUrl) {
+      const missingSnaps = Array.from(mergedMap.values()).filter(
+        (s) => s && s.id && (!Array.isArray(s.snapshots) || s.snapshots.length === 0)
+      );
+      if (missingSnaps.length > 0) {
+        const sep = sheetUrl.includes("?") ? "&" : "?";
+        let fetchedAny = false;
+        await Promise.all(
+          missingSnaps.slice(0, 12).map(async (s) => {
+            try {
+              const res = await fetch(
+                `${sheetUrl}${sep}action=camFetch&id=${encodeURIComponent(s.id)}&_t=${Date.now()}`,
+                { cache: "no-store" }
+              );
+              if (!res.ok) return;
+              const data = await res.json();
+              if (data && data.ok && Array.isArray(data.snapshots) && data.snapshots.length > 0) {
+                s.snapshots = data.snapshots;
+                fetchedAny = true;
+                if (window.CameraBridge) {
+                  await window.CameraBridge.saveCameraBundle({
+                    submissionId: s.id,
+                    studentName: s.studentName,
+                    studentClass: s.studentClass,
+                    submittedAt: s.submittedAt,
+                    pendingTransfer: false,
+                    snapshots: data.snapshots
+                  });
+                }
+              }
+            } catch (_) {}
+          })
+        );
+        if (fetchedAny && cameraBridge) {
+          cameraBundles = await cameraBridge.loadAllBundles();
+          attachCameraToSubmissions(mergedMap, cameraBundles);
+        }
+      }
+    }
+
     submissions = Array.from(mergedMap.values()).sort(
       (a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime()
     );
@@ -806,7 +847,14 @@
       const data = await res.json();
       if (data && data.ok) {
         if (data.spreadsheetUrl) saveSheetViewUrl(data.spreadsheetUrl);
-        showSheetStatus("success", data.message || "Koneksi Google Spreadsheet berhasil!");
+        if (data.supportsCamRelay) {
+          showSheetStatus("success", data.message || "Koneksi Google Spreadsheet & Relay Kamera aktif!");
+        } else {
+          showSheetStatus(
+            "info",
+            "Koneksi Spreadsheet aktif, namun Code.gs di Apps Script masih versi lama. Perbarui Code.gs & Deploy versi baru agar foto kamera antar-HP otomatis masuk ke Portal Pengawas."
+          );
+        }
       } else {
         showSheetStatus("danger", data?.error || "Respon Spreadsheet tidak valid.");
       }
